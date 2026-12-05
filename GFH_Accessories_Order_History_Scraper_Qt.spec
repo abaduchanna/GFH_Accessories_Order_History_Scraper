@@ -16,6 +16,7 @@ a = Analysis(
     binaries=[],
     datas=[
         ('splash.png', '.'),
+        ('gfh_icon.ico', '.'),
         ('assets', 'assets'),
         ('GFH_Telecom_Logo.png', '.'),
         ('theme_manager_qt.py', '.'),
