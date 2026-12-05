@@ -1,42 +1,80 @@
 """
-Fixed Header Manager (Qt) - logo left + red divider + centered title.
-Header always stays navy - never changes on theme toggle.
+Brand header + footer (Qt) shared by the GFH and VDS tools.
 Developed by www.3SVerse.com
 
-PySide6 port of header_manager.py / FixedHeaderManager. Same layout and
-colors (logo left, red vertical divider, centered title that spans the
-full header width, theme-toggle sun/moon glyph on the right, pinned
-navy copyright footer) as every GFH/VDS/VidaPay app.
+Same layout as the VidaPay tools (vidapay_common/header.py), in this
+brand's own colours:
+
+    logo | accent divider | app tile + title / subtitle ........ theme toggle
+    footer: copyright on the left, compact action buttons on the right
+
+The header never recolours on theme change. Switch brands with BRAND below;
+everything else in this file is identical across the GFH and VDS repos.
 """
 import math
 import os
+import sys
 
 from PySide6.QtCore import Qt, QRectF, QPointF
-from PySide6.QtGui import QPainter, QPixmap, QColor, QPen, QFont, QPolygonF, QFontMetrics
-from PySide6.QtWidgets import (
-    QWidget, QLabel, QFrame, QHBoxLayout, QVBoxLayout, QSizePolicy
-)
+from PySide6.QtGui import QPainter, QPixmap, QColor, QPen, QPolygonF, QIcon
+from PySide6.QtWidgets import QWidget, QLabel, QFrame, QHBoxLayout, QVBoxLayout
 
-_HEADER_MANAGER_QT_VERSION = "1.1.0"
+_HEADER_MANAGER_QT_VERSION = "2.0.0"
 
-# Title headline size chosen in the VidaPay_Rebate_Filing UI-polish round.
-# The label auto-shrinks (never below TITLE_MIN_PT) when the text does not
-# fit, so long product names (e.g. "VDS Desk Solutions - Legacy Excel
-# Converter" in an 1100px window) clip-proof while short titles keep the
-# full 32pt headline look.
-TITLE_BASE_PT = 32
-TITLE_MIN_PT = 12
+BRAND = "gfh"
 
-BRAND_NAVY = "#090d26"
-BRAND_RED = "#e83030"
-BRAND_WHITE = "#ffffff"
+_BRANDS = {
+    # navy band, accent (divider / focus), text on band, muted text on band
+    "gfh": ("#090d26", "#e83030", "#ffffff", "#c7cbe0"),
+    "vds": ("#0B0E13", "#2C5FE3", "#F5F7FA", "#b8c0d0"),
+}
+BRAND_NAVY, BRAND_RED, BRAND_WHITE, BAND_MUTED = _BRANDS[BRAND]
+
+HEADER_HEIGHT = 72
+LOGO_HEIGHT = 40
+LOGO_MAX_WIDTH = 200
+TILE_SIZE = 36
+FOOTER_HEIGHT = 38
+
+# VDS band texture: two subtle circles in the header's top-right corner and
+# a teal arc in the footer's bottom-left. (fill, cx_rel, cy_rel, r_rel_to_h)
+_HEADER_CIRCLES = (("#0E1728", 0.94, 0.10, 1.55), ("#101B30", 0.72, 1.15, 1.00))
+_FOOTER_CIRCLES = (("#0B1919", 0.05, 1.75, 1.90), ("#0E1728", 0.38, 2.30, 1.55))
+
+
+class _BandFrame(QFrame):
+    """Brand band. Paints the VDS circle texture when BRAND is "vds"."""
+
+    def __init__(self, name, circles=()):
+        super().__init__()
+        self.setObjectName(name)
+        self._circles = circles if BRAND == "vds" else ()
+        # Selector-scoped: a bare "background:" would cascade into tooltips.
+        self.setStyleSheet("QFrame#%s { background: %s; }" % (name, BRAND_NAVY))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._circles:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        w, h = self.width(), self.height()
+        for color, cx, cy, r in self._circles:
+            p.setBrush(QColor(color))
+            p.drawEllipse(QPointF(w * cx, h * cy), h * r, h * r)
+        p.end()
+
+
+def _on_band(label, css=""):
+    label.setObjectName("gfhHeader")
+    label.setStyleSheet("background: transparent; " + css)
+    return label
 
 
 class ThemeToggleGlyph(QWidget):
-    """Vector sun (dark theme active -> click for light) / crescent moon
-    (light theme active -> click for dark), same glyph as
-    theme_manager.draw_theme_glyph but painted with QPainter instead of a
-    Tk canvas."""
+    """Sun (dark active, click for light) / moon (light active, click for
+    dark). Focusable: Enter/Space toggles, with a visible focus ring."""
 
     def __init__(self, theme_manager, on_click, parent=None, size=36):
         super().__init__(parent)
@@ -44,24 +82,53 @@ class ThemeToggleGlyph(QWidget):
         self.on_click = on_click
         self.setFixedSize(size, size)
         self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setObjectName("gfhHeader")
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self._hover = False
+        self._sync_labels()
+
+    def _sync_labels(self):
+        dark = getattr(self.theme_manager, "current_theme", "dark") == "dark"
+        text = "Switch to light theme" if dark else "Switch to dark theme"
+        self.setToolTip(text + " (Ctrl+Shift+T)")
+        self.setAccessibleName(text)
+
+    def _activate(self):
+        if self.on_click:
+            self.on_click()
+        self._sync_labels()
+        self.update()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self.on_click:
-            self.on_click()
+        if event.button() == Qt.LeftButton:
+            self._activate()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self._activate()
+        else:
+            super().keyPressEvent(event)
+
+    def enterEvent(self, event):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, event):
+        self._hover = False
         self.update()
 
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
         cx, cy = self.width() / 2.0, self.height() / 2.0
+        if self._hover or self.hasFocus():
+            p.setPen(QPen(QColor("#7cc4ff"), 2) if self.hasFocus() else Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 28))
+            p.drawEllipse(QRectF(2, 2, self.width() - 4, self.height() - 4))
         color = QColor(BRAND_WHITE)
-        is_dark = getattr(self.theme_manager, "current_theme", "dark") == "dark"
-
-        if not is_dark:
-            # Crescent moon (light theme active).
-            R = 8.0
-            d = 5.5
+        if getattr(self.theme_manager, "current_theme", "dark") != "dark":
+            R, d = 8.0, 5.5
             half = math.acos(d / (2 * R))
             pts = []
             steps = 36
@@ -77,163 +144,138 @@ class ThemeToggleGlyph(QWidget):
             for i in range(steps + 1):
                 a = -math.pi + (a_start + math.pi) * i / steps
                 pts.append(QPointF(cx + d + R * math.cos(a), cy + R * math.sin(a)))
-            painter.setBrush(color)
-            painter.setPen(Qt.NoPen)
-            painter.drawPolygon(QPolygonF(pts))
+            p.setBrush(color)
+            p.setPen(Qt.NoPen)
+            p.drawPolygon(QPolygonF(pts))
         else:
-            # Sun: ring + 8 rays.
             r = 6.0
-            pen = QPen(color, 2)
-            painter.setPen(pen)
-            painter.setBrush(Qt.NoBrush)
-            painter.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+            p.setPen(QPen(color, 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
             for i in range(8):
                 a = math.radians(i * 45)
-                painter.drawLine(
-                    int(cx + math.cos(a) * (r + 2.5)), int(cy + math.sin(a) * (r + 2.5)),
-                    int(cx + math.cos(a) * (r + 6.5)), int(cy + math.sin(a) * (r + 6.5)),
-                )
-        painter.end()
+                p.drawLine(QPointF(cx + math.cos(a) * (r + 2.5), cy + math.sin(a) * (r + 2.5)),
+                           QPointF(cx + math.cos(a) * (r + 6.5), cy + math.sin(a) * (r + 6.5)))
+        p.end()
 
 
-class _TitleLabel(QLabel):
-    """Centered headline title that keeps its font-size in its own
-    stylesheet (the app-wide QSS cascade `QWidget { font-size: 13px; }`
-    silently wins over setFont() - see the title block below) and
-    auto-shrinks on resize so the text never clips its label."""
+def _app_icon_path():
+    """The running app's own .ico: bundled next to the exe (PyInstaller
+    _MEIPASS) or next to this module. Prefers the icon named after the exe,
+    so repos that ship two apps show the right one."""
+    dirs = [getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(__file__))]
+    exe = os.path.splitext(os.path.basename(sys.argv[0] or ""))[0].lower().replace("_qt", "")
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        icos = [f for f in os.listdir(d) if f.lower().endswith(".ico")]
+        for f in icos:
+            if exe and os.path.splitext(f)[0].lower() == exe:
+                return os.path.join(d, f)
+        for f in icos:
+            if f.lower() in ("gfh_icon.ico", "vds_icon.ico"):
+                return os.path.join(d, f)
+        if icos:
+            return os.path.join(d, sorted(icos)[0])
+    return None
 
-    def __init__(self, text):
-        super().__init__(text)
-        # Keep the ORIGINAL title: _apply_fit may replace the visible text
-        # with an elided ("...") copy once the point-size floor is reached.
-        self._full = text
-        # _pt starts at 0 so the first _apply_fit() ALWAYS writes the
-        # stylesheet - if the very first width already fit 32pt, skipping the
-        # write would leave the app-wide QSS `QWidget { font-size: 13px; }`
-        # cascade in charge of this label's font again.
-        self._pt = 0
-        self._apply_fit()
 
-    def _apply_fit(self):
-        pt = TITLE_BASE_PT
-        avail = max(self.width() - 8, 60)
-        while pt > TITLE_MIN_PT:
-            fm = QFontMetrics(QFont("Segoe UI", pt, QFont.Bold))
-            if fm.horizontalAdvance(self._full) <= avail:
-                break
-            pt -= 1
-        # At the size floor: elide instead of clipping mid-word.
-        fm = QFontMetrics(QFont("Segoe UI", pt, QFont.Bold))
-        shown = self._full
-        if fm.horizontalAdvance(self._full) > avail:
-            shown = fm.elidedText(self._full, Qt.ElideRight, max(avail, 40))
-        if pt != self._pt:
-            self._pt = pt
-            self.setStyleSheet(self._stylesheet(pt))
-        if self.text() != shown:
-            self.setText(shown)
-
-    def _stylesheet(self, pt):
-        return (
-            f"background: {BRAND_NAVY}; color: {BRAND_WHITE}; "
-            f"font-size: {pt}pt; font-weight: bold; font-family: 'Segoe UI';"
-        )
-
-    def resizeEvent(self, event):
-        self._apply_fit()
-        super().resizeEvent(event)
+def _crisp(pix, w, h, widget):
+    try:
+        dpr = max(1.0, float(widget.devicePixelRatioF()))
+    except Exception:
+        dpr = 1.0
+    scaled = pix.scaled(int(w * dpr), int(h * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    scaled.setDevicePixelRatio(dpr)
+    return scaled, dpr
 
 
 class FixedHeaderManagerQt:
-    """Manages a navy header bar with centered title, left logo, red
-    divider and a theme-toggle glyph. Attach to any QMainWindow/QWidget
-    whose central layout you control."""
+    """Brand header + footer. Attach to the window's outer QVBoxLayout."""
 
     BRAND_NAVY = BRAND_NAVY
     BRAND_RED = BRAND_RED
 
-    def __init__(self, parent_layout, title="App", height=90):
+    def __init__(self, parent_layout, title="App", height=HEADER_HEIGHT, subtitle="", icon_path=None):
         self.title = title
-        self.height = height
+        self.height = min(height, HEADER_HEIGHT)
         self.theme_manager = None
         self.theme_toggle_glyph = None
         self.copyright_label = None
         self.footer_frame = None
+        self._footer_actions = None
 
-        self.header_frame = QFrame()
-        self.header_frame.setObjectName("gfhHeader")
-        self.header_frame.setFixedHeight(height)
-        self.header_frame.setStyleSheet(f"background: {self.BRAND_NAVY};")
-
+        self.header_frame = _BandFrame("gfhHeader", _HEADER_CIRCLES)
+        self.header_frame.setFixedHeight(self.height)
         outer = QHBoxLayout(self.header_frame)
-        outer.setContentsMargins(18, 9, 18, 9)
-        outer.setSpacing(0)
+        outer.setContentsMargins(20, 10, 16, 10)
+        outer.setSpacing(14)
 
-        # LEFT: logo + divider, grouped in their own frame so its total width
-        # can be balanced against the right-side frame's width (see
-        # _rebalance_flanks) - otherwise the title's AlignCenter only centers
-        # it within whatever space is left between two DIFFERENTLY-sized
-        # flanks (a wide logo vs. a narrow theme-toggle glyph), so the title
-        # visibly sits off-center from the window's actual midpoint.
         self.left_frame = QFrame()
-        self.left_frame.setObjectName("gfhHeader")
-        self.left_frame.setStyleSheet(f"background: {self.BRAND_NAVY};")
-        left_layout = QHBoxLayout(self.left_frame)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(0)
-
-        self.logo_label = QLabel()
-        self.logo_label.setObjectName("gfhHeader")
-        self.logo_label.setStyleSheet(f"background: {self.BRAND_NAVY}; color: {self.BRAND_RED};")
-        self.logo_label.setFont(QFont("Segoe UI", 9, QFont.Bold))
-        left_layout.addWidget(self.logo_label, 0, Qt.AlignVCenter)
-
-        # Red vertical divider
+        _on_band(self.left_frame)
+        left = QHBoxLayout(self.left_frame)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(14)
+        self.logo_label = _on_band(QLabel(), "color: %s; font-weight: 700;" % BRAND_RED)
+        left.addWidget(self.logo_label, 0, Qt.AlignVCenter)
         self.divider_frame = QFrame()
         self.divider_frame.setObjectName("gfhHeader")
-        self.divider_frame.setFixedWidth(3)
-        self.divider_frame.setStyleSheet(f"background: {self.BRAND_RED}; margin: 2px 0;")
-        left_layout.addSpacing(14)
-        left_layout.addWidget(self.divider_frame)
-        # Any extra width _rebalance_flanks later gives this frame goes HERE
-        # (between the divider and the title), so logo+divider stay pinned
-        # to the header's left edge instead of drifting toward the middle.
-        left_layout.addStretch(1)
+        self.divider_frame.setFixedSize(3, 34)
+        self.divider_frame.setStyleSheet("background: %s; border-radius: 1px;" % BRAND_RED)
+        left.addWidget(self.divider_frame, 0, Qt.AlignVCenter)
         outer.addWidget(self.left_frame, 0, Qt.AlignVCenter)
 
-        # CENTER: title - stretches to fill remaining space, text centered.
-        # font-size must be set in THIS widget's own stylesheet, not just via
-        # setFont(): theme_manager_qt.py's global QSS has `QWidget { font-size:
-        # 13px; }`, and Qt's stylesheet cascade always wins over setFont() for
-        # any property the app-wide stylesheet also sets on this widget - that
-        # 13px rule was silently overriding every setFont() size tried here.
-        # _TitleLabel additionally shrink-fits the point size to the label's
-        # width on every resize, so the headline never clips on narrower
-        # windows (base 32pt, floor TITLE_MIN_PT).
-        self.title_label = _TitleLabel(title)
-        self.title_label.setObjectName("gfhHeader")
-        self.title_label.setAlignment(Qt.AlignCenter)
-        outer.addWidget(self.title_label, 1)
+        # App tile: the app's own icon, so each tool is told apart at a glance.
+        self.app_tile = _on_band(QLabel())
+        ico = icon_path or _app_icon_path()
+        pix = QIcon(ico).pixmap(256, 256) if ico and os.path.exists(ico) else QPixmap()
+        if not pix.isNull():
+            scaled, _ = _crisp(pix, TILE_SIZE, TILE_SIZE, self.header_frame)
+            self.app_tile.setPixmap(scaled)
+            self.app_tile.setFixedSize(TILE_SIZE, TILE_SIZE)
+            outer.addWidget(self.app_tile, 0, Qt.AlignVCenter)
 
-        # RIGHT: theme toggle placeholder (added via add_theme_toggle)
+        text_box = QFrame()
+        _on_band(text_box)
+        tb = QVBoxLayout(text_box)
+        tb.setContentsMargins(0, 0, 0, 0)
+        tb.setSpacing(0)
+        self.title_label = _on_band(
+            QLabel(title), "color: %s; font-size: 19px; font-weight: 600;" % BRAND_WHITE)
+        self.title_label.setAccessibleName(title)
+        tb.addWidget(self.title_label)
+        self.subtitle_label = _on_band(QLabel(subtitle), "color: %s; font-size: 12px;" % BAND_MUTED)
+        self.subtitle_label.setVisible(bool(subtitle))
+        tb.addWidget(self.subtitle_label)
+        outer.addWidget(text_box, 1, Qt.AlignVCenter)
+
         self.right_frame = QFrame()
-        self.right_frame.setObjectName("gfhHeader")
-        self.right_frame.setStyleSheet(f"background: {self.BRAND_NAVY};")
+        _on_band(self.right_frame)
         self.right_layout = QHBoxLayout(self.right_frame)
         self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(8)
         outer.addWidget(self.right_frame, 0, Qt.AlignVCenter)
 
         parent_layout.addWidget(self.header_frame)
 
-    def set_logo(self, logo_path=None, text="Logo", max_w=190, max_h=72):
-        if logo_path and os.path.exists(logo_path):
-            pix = QPixmap(logo_path)
-            if not pix.isNull():
-                pix = pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                self.logo_label.setPixmap(pix)
-                self.logo_label.setText("")
-                return
-        self.logo_label.setText(text)
+    def set_subtitle(self, text):
+        self.subtitle_label.setText(text)
+        self.subtitle_label.setVisible(bool(text))
+
+    def set_logo(self, logo_path=None, text="Logo", max_w=None, max_h=None):
+        """Brand logo, scaled to LOGO_HEIGHT at the screen's real pixel
+        density and sized so it is never clipped."""
+        pix = QPixmap(logo_path) if logo_path and os.path.exists(logo_path) else QPixmap()
+        if pix.isNull():
+            self.logo_label.setText(text)
+            return
+        h = min(max_h or LOGO_HEIGHT, LOGO_HEIGHT)
+        w = min(max_w or LOGO_MAX_WIDTH, LOGO_MAX_WIDTH)
+        scaled, dpr = _crisp(pix, w, h, self.header_frame)
+        self.logo_label.setPixmap(scaled)
+        self.logo_label.setText("")
+        self.logo_label.setFixedSize(round(scaled.width() / dpr), round(scaled.height() / dpr))
+        self.logo_label.setAccessibleName(text + " logo")
 
     def add_theme_toggle(self, theme_manager, callback=None):
         self.theme_manager = theme_manager
@@ -246,55 +288,48 @@ class FixedHeaderManagerQt:
             if callback:
                 callback()
 
-        # Stretch BEFORE the glyph so it stays pinned to the header's right
-        # edge if _rebalance_flanks() below widens this frame - mirrors the
-        # stretch-AFTER-content on left_frame, which pins logo+divider left.
-        self.right_layout.addStretch(1)
         self.theme_toggle_glyph = ThemeToggleGlyph(theme_manager, toggle_and_callback, self.right_frame)
-        self.right_layout.addWidget(self.theme_toggle_glyph, 0, Qt.AlignCenter)
-        self._rebalance_flanks()
+        self.right_layout.addWidget(self.theme_toggle_glyph, 0, Qt.AlignVCenter)
+        try:
+            from PySide6.QtGui import QShortcut, QKeySequence
+            sc = QShortcut(QKeySequence("Ctrl+Shift+T"), self.header_frame)
+            sc.setContext(Qt.ApplicationShortcut)
+            sc.activated.connect(self.theme_toggle_glyph._activate)
+        except Exception:
+            pass  # the toggle still works by mouse and keyboard focus
 
-    def _rebalance_flanks(self):
-        """Force left_frame (logo+divider) and right_frame (theme toggle) to
-        the SAME width, whichever is naturally wider. Without this, the
-        title's AlignCenter only centers it within whatever space is left
-        between two differently-sized flanks (e.g. a wide logo vs. a narrow
-        toggle glyph), so the title visibly sits off the window's true
-        midpoint rather than looking centered."""
-        self.left_frame.setMinimumWidth(0)
-        self.left_frame.setMaximumWidth(16777215)
-        self.right_frame.setMinimumWidth(0)
-        self.right_frame.setMaximumWidth(16777215)
-        w = max(self.left_frame.sizeHint().width(), self.right_frame.sizeHint().width())
-        self.left_frame.setFixedWidth(w)
-        self.right_frame.setFixedWidth(w)
+    def add_header_widget(self, widget):
+        """Put an extra control (e.g. a status pill) left of the theme toggle."""
+        self.right_layout.insertWidget(0, widget, 0, Qt.AlignVCenter)
 
     def add_copyright(self, theme_manager, parent_layout):
-        """Pinned navy footer bar with centered copyright text. Caller
-        passes the outer (window-level) layout to append it to, same as
-        the Tk version pinning to the window, not the header frame."""
-        copyright_text = theme_manager.get_copyright_text()
-
-        self.footer_frame = QFrame()
-        self.footer_frame.setObjectName("gfhFooter")
-        self.footer_frame.setFixedHeight(24)
-        self.footer_frame.setStyleSheet(f"background: {self.BRAND_NAVY};")
-        footer_layout = QHBoxLayout(self.footer_frame)
-        footer_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.copyright_label = QLabel(copyright_text)
+        self.footer_frame = _BandFrame("gfhFooter", _FOOTER_CIRCLES)
+        self.footer_frame.setFixedHeight(FOOTER_HEIGHT)
+        lay = QHBoxLayout(self.footer_frame)
+        lay.setContentsMargins(12, 0, 10, 0)
+        lay.setSpacing(8)
+        self.copyright_label = QLabel(theme_manager.get_copyright_text())
         self.copyright_label.setObjectName("gfhFooter")
-        self.copyright_label.setAlignment(Qt.AlignCenter)
-        self.copyright_label.setStyleSheet(f"background: {self.BRAND_NAVY}; color: #c7cbe0; font-size: 8pt;")
-        footer_layout.addWidget(self.copyright_label)
-
+        self.copyright_label.setStyleSheet("background: transparent; color: %s; font-size: 11px;" % BAND_MUTED)
+        lay.addWidget(self.copyright_label, 0, Qt.AlignVCenter)
+        lay.addStretch(1)
+        self._footer_actions = lay
         parent_layout.addWidget(self.footer_frame)
+
+    def add_footer_action(self, button):
+        """Right-aligned compact footer button (Diagnostics, Run history ...)."""
+        button.setProperty("variant", "link")
+        button.setCursor(Qt.PointingHandCursor)
+        if self._footer_actions is not None:
+            self._footer_actions.addWidget(button, 0, Qt.AlignVCenter)
+        return button
 
     def update_button_text(self):
         if self.copyright_label and self.theme_manager:
             self.copyright_label.setText(self.theme_manager.get_copyright_text())
 
     def update_for_theme(self, colors=None):
-        """Called when theme changes - header never recolors, only the
-        toggle glyph redraws and the copyright year text refreshes."""
         self.update_button_text()
+        if self.theme_toggle_glyph:
+            self.theme_toggle_glyph._sync_labels()
+            self.theme_toggle_glyph.update()
