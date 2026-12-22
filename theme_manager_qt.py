@@ -493,6 +493,11 @@ class ThemeManagerQt:
 
     def apply_theme_to_app(self, app):
         app.setStyleSheet(self.build_qss())
+        try:
+            import ui_tooltips_qt
+            ui_tooltips_qt.install(app)
+        except Exception:
+            pass  # tooltips are cosmetic, never block the theme
         # Already-rendered scroll areas/group boxes do not always re-polish
         # on setStyleSheet(); force it so nothing keeps the old theme.
         for w in app.allWidgets():
