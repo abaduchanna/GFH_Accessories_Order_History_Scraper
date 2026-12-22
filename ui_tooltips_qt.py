@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
-from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QSlider,
-                               QTabBar, QToolTip, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFormLayout, QGridLayout,
+                               QLabel, QLayout, QLineEdit, QSlider, QTabBar, QToolTip, QWidget)
 
 # Plain-language explanations for the most common labels. Matched on the
 # lower-cased label with accelerators/ellipsis/emoji stripped.
@@ -90,6 +90,50 @@ _ROLE = {
 _CLEAN = re.compile(r"[&…]|\.\.\.|[^\w\s/\-+]", re.UNICODE)
 
 
+_GLYPH = {"+": "Increase", "-": "Decrease", "−": "Decrease", "×": "Remove", "x": "Close", "✕": "Close",
+          "✓": "Confirm", "⋯": "More options", "⋮": "More options", "…": "More options",
+          "‹": "Previous", "›": "Next", "◀": "Previous", "▶": "Play"}
+
+
+def _neighbor_label(w: QWidget) -> str:
+    """Text of the QLabel that sits just before w in its layout (form / grid / box)."""
+    par = w.parentWidget()
+    lay = par.layout() if par else None
+    if lay is None:
+        return ""
+
+    def find(l: QLayout):
+        for i in range(l.count()):
+            it = l.itemAt(i)
+            if it.widget() is w:
+                return l, i
+            sub = it.layout()
+            if sub is not None:
+                r = find(sub)
+                if r:
+                    return r
+        return None
+
+    hit = find(lay)
+    if not hit:
+        return ""
+    l, i = hit
+    if isinstance(l, QFormLayout):
+        lab = l.labelForField(w)
+        return lab.text() if isinstance(lab, QLabel) else ""
+    if isinstance(l, QGridLayout):
+        r, c, _, _ = l.getItemPosition(i)
+        for cc in range(c - 1, -1, -1):
+            it = l.itemAtPosition(r, cc)
+            if it and isinstance(it.widget(), QLabel):
+                return it.widget().text()
+    for j in range(i - 1, max(i - 3, -1), -1):
+        ww = l.itemAt(j).widget()
+        if isinstance(ww, QLabel) and ww.text().strip() and not ww.pixmap():
+            return ww.text()
+    return ""
+
+
 def _label(w: QWidget) -> str:
     text = ""
     if isinstance(w, QAbstractButton):
@@ -98,6 +142,12 @@ def _label(w: QWidget) -> str:
         text = w.placeholderText()
     if not text:
         text = w.accessibleName() or ""
+    if isinstance(w, QAbstractButton) and text.strip() in _GLYPH:
+        return _GLYPH[text.strip()]
+    if not text and not isinstance(w, QAbstractButton):
+        text = _neighbor_label(w)
+    if not text and isinstance(w, QAbstractButton) and not w.icon().isNull():
+        text = w.objectName().replace("_", " ") if w.objectName() else ""
     if not text:
         buddy = w.property("labelText")
         text = buddy if isinstance(buddy, str) else ""
@@ -111,6 +161,12 @@ def describe(w: QWidget) -> str:
         return ""
     key = label.lower()
     if key in _COMMON:
+        return _COMMON[key]
+    if key in ("increase", "decrease"):
+        return f"{label} the value by one step."
+    if key in ("more options", "previous", "next", "play", "confirm"):
+        return f"{label}."
+    if key in ("remove", "close"):
         return _COMMON[key]
     if isinstance(w, QAbstractButton) and w.isCheckable():
         return f"Turn on or off: {label}."
